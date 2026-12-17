@@ -84,7 +84,7 @@ export const typedAdvisorTool = mode => {
 
 export const typedAdvisorRequestDirective = mode => [
   "[Native Advisor request mode: " + mode + "]",
-  "The human selected this mode for the current message. Your output is ONLY the JSON/tool contract supplied with this request, not the legacy fenced-block or ADVISOR_MEMORY format. Write the conversational introduction in text, the durable memory in memory, and exactly one requested proposal in proposal. A genuinely impossible or inappropriate request may be explicitly declined with a substantive explanation and an empty proposal. Never silently omit the requested deliverable or switch to another mode.",
+  "The human selected this mode for the current message. Your output is ONLY the JSON/tool contract supplied with this request, not the legacy fenced-block or ADVISOR_MEMORY format. Write the conversational introduction in text, the durable memory in memory, and exactly one requested proposal in proposal. proposal is an ARRAY holding at most one object — [ { ... } ] — never the object itself. A genuinely impossible or inappropriate request may be explicitly declined with a substantive explanation and an empty proposal. Never silently omit the requested deliverable or switch to another mode.",
   "You are preparing work for human review, not authorizing or executing it. No statement is published, letter sent, Action queued or Project opened by your reply. Never include machine-readable fences or a memory suffix in narrative text.",
   mode === "project" ? "Plan one new sustained undertaking OR propose a financial amendment to one existing own open Project using its exact ID. Preserve historical work and all existing benefits/checkpoints on amendment. Never authorize a change yourself. A player-entered spending ceiling binds the reviewed proposal; if no ceiling is entered, recommend a sensible price and optionally a ceiling. You may advise a higher allocation, but cannot override an explicit ceiling. The native engine prices benefits. Use constant 2026 USD; no cash in non-monetary scenarios. Do not promise numerical results beyond the proposed effect rows. Use the reviewed card as the source of exact price and duration; do not state conflicting estimates as final terms." : "",
   mode === "letter" ? "Draft one private message. Default to the exact foreign polity ID. When the player explicitly requests a direct personal recipient (including DM > Name), or a reply in an existing personal thread, set recipientKind to personal and country to the exact person name. A new named recipient need not be a registered polity. Do not substitute their country. Formal institutional business and Council messages use ordinary Chat." : "",
@@ -114,6 +114,37 @@ const decode = answer => {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Typed Advisor response must be a complete JSON object.");
   if (JSON.stringify(raw).length > 100000) throw new Error("Typed Advisor response is oversized.");
   return raw;
+};
+
+// Two shape mistakes a provider answering as text makes often enough to be
+// worth their exact repair, because both have one lossless reading and the
+// single correction is better spent on substance (a real beta session,
+// 2026-12-16: "$.proposal must be array; received object" twice in a row,
+// and "$.proposal[0].monthlyCeilingMinor is not allowed" from a new plan
+// that used the amendment's ceiling field). Anything else is left to the
+// validator and the correction.
+const isRecord = value => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+export const salvageTypedProposalShape = (data, mode) => {
+  if (!isRecord(data)) return data;
+  if (isRecord(data.proposal)) data.proposal = [data.proposal];
+  if (mode === "project" && Array.isArray(data.proposal)) {
+    data.proposal = data.proposal.map(entry => {
+      if (!isRecord(entry)) return entry;
+      // A new plan that used the amendment's ceiling field, or an amendment
+      // that used the plan's: the entry's own projectId decides which shape
+      // was meant, and the field moves to where that shape allows it.
+      if (Object.hasOwn(entry, "projectId") && Object.hasOwn(entry, "recommendedMonthlyCeilingMinor") && !Object.hasOwn(entry, "monthlyCeilingMinor")) {
+        const { recommendedMonthlyCeilingMinor, ...rest } = entry;
+        return { ...rest, monthlyCeilingMinor: recommendedMonthlyCeilingMinor };
+      }
+      if (!Object.hasOwn(entry, "projectId") && !Object.hasOwn(entry, "recommendedMonthlyCeilingMinor") && Object.hasOwn(entry, "monthlyCeilingMinor")) {
+        const { monthlyCeilingMinor, ...rest } = entry;
+        return { ...rest, recommendedMonthlyCeilingMinor: monthlyCeilingMinor };
+      }
+      return entry;
+    });
+  }
+  return data;
 };
 
 export const prepareTypedAdvisorProject = (proposal, { world, game, statDefinition, monthlyCeilingMinor } = {}) => {
@@ -152,7 +183,7 @@ export const prepareTypedAdvisorProject = (proposal, { world, game, statDefiniti
 // NOT author those fences. Project previews are separate typed attachments,
 // never inserted into the legacy auto-applying projects channel.
 export const parseTypedAdvisorResponse = (answer, mode, context = {}) => {
-  const data = decode(answer);
+  const data = salvageTypedProposalShape(decode(answer), mode);
   const problem = validateAgainstSchema(typedAdvisorTool(mode).schema, data, "$");
   if (problem) throw new Error(problem);
   const text = plain(data.text, 30000, "Advisor reply");
@@ -253,6 +284,16 @@ export const runTypedAdvisorRequest = async ({ mode, context, ask, assertCurrent
     catch (error) {
       if (attempt === 1) throw new Error("The selected Advisor draft could not be validated after one correction. No proposal was executed. " + String(error.message || error));
       correction = { problem: String(error.message || error).slice(0, 1200), previous: answerForRepair(answer) };
+      // A weak model rereads the correction, not the history, so the binding
+      // ceiling it must draft under travels with the problem it broke (the
+      // beta session of 2026-12-16 kept an over-ceiling cost through the one
+      // correction and lost the whole turn).
+      if (mode === "project" && context?.monthlyCeilingMinor !== undefined) {
+        const ceiling = normalizeProjectMonthlyCeiling(context.monthlyCeilingMinor);
+        correction.binding = "The player's binding maximum monthly expenditure stays " + ceiling
+          + " constant-2026 USD cents per 30 game days; the proposal's monthlyCost (in USD) must stay at or below " + (ceiling / 100)
+          + ". Reduce scope or extend duration instead of exceeding it.";
+      }
     }
   }
   throw new Error("Typed Advisor request failed.");

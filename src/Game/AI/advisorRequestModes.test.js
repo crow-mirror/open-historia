@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { normalizeWorldState } from "../../runtime/gameState.js";
-import { normalizeAdvisorRequestMode, permitsTypedAdvisorRequest, typedAdvisorQuestion, typedAdvisorTool, typedAdvisorRequestDirective, parseTypedAdvisorResponse, runTypedAdvisorRequest, typedProjectHistory } from "./advisorRequestModes.js";
+import { normalizeAdvisorRequestMode, permitsTypedAdvisorRequest, typedAdvisorQuestion, typedAdvisorTool, typedAdvisorRequestDirective, parseTypedAdvisorResponse, runTypedAdvisorRequest, salvageTypedProposalShape, typedProjectHistory } from "./advisorRequestModes.js";
 import { parseAdvisorReply } from "../GameUI/advisorReply.js";
 import { findTypedProjectReply, planTypedProjectStart, typedProjectPresence } from "../GameUI/advisorTypedProjectApproval.js";
 
@@ -67,6 +67,43 @@ test("malformed, incomplete, duplicate, foreign or mismatched proposals fail clo
  assert.throws(()=>parse("project",{...project,owner:"Germany"}));
  assert.throws(()=>parse("project",{...project,effects:[{type:"stat",stat:"economy.gdp",change:99}]}));
  assert.equal(parseTypedAdvisorResponse(JSON.stringify({status:"declined",text:"No viable proposal.",memory:"",proposal:[]}),"project",context).status,"declined");
+});
+test("an object where the one-item proposal array belongs is wrapped before validation",()=>{
+ // A beta session (2026-12-16) lost two Advisor turns to "$.proposal must be
+ // array; received object": the provider answered as text and put the one
+ // proposal object straight into the proposal field. The array holds at most
+ // one entry, so the object has exactly one lossless reading, and wrapping
+ // it saves the single correction for substance.
+ const wrapped=parseTypedAdvisorResponse(JSON.stringify({...response(statement),proposal:statement}),"statement",context);
+ assert.deepEqual(parseAdvisorReply(wrapped.reply).publicDrafts,[statement]);
+ assert.throws(()=>parseTypedAdvisorResponse(JSON.stringify({...response(statement),proposal:statement,status:"declined"}),"statement",context),/declined request cannot also propose/);
+ assert.throws(()=>parseTypedAdvisorResponse(JSON.stringify({...response(statement),proposal:[statement,statement]}),"statement",context),/at most 1 item/,"a real over-long array still fails");
+});
+test("a Project entry that borrows the other shape's ceiling field keeps its meaning",()=>{
+ // The same session also lost a turn to "$.proposal[0].monthlyCeilingMinor
+ // is not allowed / projectId is required": a new plan that used the
+ // amendment's field name. The entry's own projectId decides which shape was
+ // meant, and the field moves to where that shape allows it.
+ const borrowed=parse("project",{...project,monthlyCeilingMinor:5832000000});
+ assert.equal(borrowed.projectDraft.plan.monthlyCeilingMinor,5832000000);
+ assert.deepEqual(salvageTypedProposalShape({proposal:[{projectId:"p-1",recommendedMonthlyCeilingMinor:5}]},"project").proposal,[{projectId:"p-1",monthlyCeilingMinor:5}]);
+ assert.deepEqual(salvageTypedProposalShape({proposal:[{projectId:"p-1",monthlyCeilingMinor:5}]},"project").proposal,[{projectId:"p-1",monthlyCeilingMinor:5}],"a real amendment keeps its own field");
+ assert.throws(()=>parseTypedAdvisorResponse(JSON.stringify(response({projectId:"p-1",recommendedMonthlyCeilingMinor:100})),"project",context),/exact existing open Project/,"the renamed amendment reaches native review instead of the schema error");
+ assert.throws(()=>parse("project",{...project,monthlyCeilingMinor:5832000000,projectId:"p-1"}),/did not match any allowed schema/,"a whole plan carrying a projectId is genuinely mixed, and stays with the correction");
+});
+test("the one correction carries the binding ceiling next to the problem it broke",async()=>{
+ let calls=0,seen=null;
+ const result=await runTypedAdvisorRequest({mode:"project",context:{...context,monthlyCeilingMinor:5832000000},ask:async({attempt,correction})=>{
+  calls++;
+  if(!attempt) return "{}";
+  seen=correction;
+  return JSON.stringify(response(project));
+ }});
+ assert.equal(calls,2);
+ assert.equal(result.corrected,true);
+ assert.match(seen.problem,/\$\.status is required/);
+ assert.match(seen.binding,/5832000000/);
+ assert.match(seen.binding,/below 58320000\./);
 });
 test("QA21 explicit personal letters preserve the requested name and body without creating a polity",async()=>{
  const before=structuredClone(context);
@@ -159,6 +196,8 @@ test("native integration routes selected mode through persistence, review and re
  assert.match(ui,/canApplyProjects = !typedRequest && canAdvisorApplyProjectOps/);
  assert.match(ui,/retryTypedRequest: replaceTrailingError && typedRequest/);
  assert.match(ai,/runTypedAdvisorRequest\(\{/);
+ assert.match(ai,/changed so the problem below no longer holds/);
+ assert.doesNotMatch(ai,/Preserve the requested scope/);
  assert.match(ai,/typedAdvisorQuestion\(msg.text, msg.requestMode/);
  assert.match(ai,/retryAlreadyInHistory/);
  assert.match(card,/findTypedProjectReply\(saved, threadId, replyId, draft\)/);

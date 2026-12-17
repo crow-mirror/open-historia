@@ -54,6 +54,28 @@ import { RELEASES } from "./notesReleases.js";
 // make UPDATES, newest first by date.
 const NEW_UPDATES = [
   {
+    // Typed Advisor requests survive malformed drafts: the two lossless shape
+    // repairs (AI/advisorRequestModes.js salvageTypedProposalShape), the
+    // binding ceiling repeated into the correction, and a correction prefix
+    // that no longer tells the model to keep the scope its problem says to
+    // revise. Three Advisor turns were lost to these shapes in one beta
+    // session (2026-12-16).
+    id: "2026-12-advisor-draft-repairs",
+    kind: "minor",
+    date: "2026-12-16",
+    channel: "beta",
+    banners: [
+      {
+        title: "Advisor requests fail less",
+        items: [
+          "Asking your Advisor to prepare an Action, a Project, a public statement or a letter now survives a misshapen reply: obvious slips in the draft are repaired on the spot instead of failing the whole answer.",
+          "When the Advisor has to try again, it is told exactly what was wrong with its first try — including the monthly spending ceiling you set for a Project.",
+          "Advisor requests now fail far less often, and a failed one still shows why, with the question ready to ask again.",
+        ],
+      },
+    ],
+  },
+  {
     // Google Analytics and Umami removed from every build and every page (the owner, 2026-12-10: "remove umami and
     // google analytics from everything"): the consent gate, its setting, the server switch and the policy section.
     id: "2026-12-no-visit-counters",

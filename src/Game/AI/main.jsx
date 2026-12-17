@@ -4290,7 +4290,14 @@ export async function sendMessage(userMessage, options) {
                 mode: requestMode, context: { ...typedContext, monthlyCeilingMinor }, assertCurrent,
                 ask: async ({ tool, correction, attempt }) => {
                     const repair = correction ? [{
-                        role: "user", parts: [{ text: "[One native format correction. Preserve the requested scope and established facts; fix only the invalid draft. Return the complete selected response contract.]\n" + JSON.stringify(correction) }],
+                        // "Changed so the problem no longer holds" rather than
+                        // "preserve the requested scope": a scope, cost or
+                        // ceiling problem is itself asking for a revision, and
+                        // the old wording contradicted it — the model kept the
+                        // over-ceiling cost through the correction and the
+                        // whole turn failed (beta session, 2026-12-16). The
+                        // problem's own text says what to change.
+                        role: "user", parts: [{ text: "[One native draft correction. Return the complete selected response contract, changed so the problem below no longer holds — change whatever the problem requires and keep the rest of the draft.]\n" + JSON.stringify(correction) }],
                     }] : [];
                     const answer = await callAI(systemPrompt, [...(memoryContext ? [memoryContext] : []), ...history, ...repair],
                         { maxTokens: 8192, ...opts, onChunk: undefined, tool, languageMode: "chat", logLabel: "advisor " + requestMode + (attempt ? " correction" : ""),
